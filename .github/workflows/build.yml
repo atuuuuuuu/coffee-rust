@@ -1,0 +1,155 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg mesa-vulkan-drivers libasound2-dev libgtk-3-dev libxkbcommon-dev libwayland-dev
+      - run: cargo test --release --locked
+
+  mac:
+    runs-on: macos-latest # arm64
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache ffmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: vendor/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/ffmpeg.sh') }}
+      - name: Build ffmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: packaging/ffmpeg.sh
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+      - run: cargo build --release --locked
+      - name: Package
+        run: packaging/mac/build.sh
+      - name: Smoke test export
+        timeout-minutes: 5
+        run: |
+          ff="$PWD/dist/Coffee.app/Contents/Resources/ffmpeg"
+          t="$RUNNER_TEMP/smoke"
+          mkdir -p "$t"
+          "$ff" -v error -f lavfi -i testsrc2=size=640x360:rate=30 -f lavfi -i sine=frequency=440:sample_rate=48000 \
+            -t 3 -c:v h264_videotoolbox -allow_sw 1 -b:v 2M -pix_fmt yuv420p -c:a aac "$t/clip.mp4"
+          PATH=/usr/bin:/bin dist/Coffee.app/Contents/MacOS/coffee --selftest "$t/clip.mp4" "$t/out.mp4"
+          test -s "$t/out.mp4"
+          # Decode the whole file and require both a video and an audio stream.
+          "$ff" -v error -xerror -i "$t/out.mp4" -map 0:v:0 -map 0:a:0 -f null -
+      - name: Smoke test launch
+        timeout-minutes: 3
+        run: |
+          open dist/Coffee.app
+          sleep 8
+          pgrep -f "Coffee.app/Contents/MacOS/coffee"
+          screencapture -x dist/screenshot.png || echo "screencapture not permitted"
+          pkill -f "Coffee.app/Contents/MacOS/coffee"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Coffee-mac-arm64
+          path: dist/Coffee-mac-arm64.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshot
+          path: dist/screenshot.png
+          if-no-files-found: ignore
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked
+      - name: Package
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          url="$(gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest -q '.assets[].browser_download_url' | grep -E 'n8\.[0-9]+-latest-win64-lgpl-8\.[0-9]+\.zip$' | head -1)"
+          curl -fL --retry 3 -o ff.zip "$url"
+          7z x -y ff.zip -off > /dev/null
+          mkdir -p dist/Coffee
+          cp target/release/coffee.exe dist/Coffee/Coffee.exe
+          cp ff/*/bin/ffmpeg.exe dist/Coffee/
+          cp ff/*/LICENSE.txt dist/Coffee/ffmpeg-LICENSE.txt
+          cp LICENSE THIRD-PARTY.md dist/Coffee/
+          cd dist && 7z a Coffee-windows-x64.zip Coffee > /dev/null
+      - name: Smoke test
+        timeout-minutes: 5
+        run: packaging/smoke.sh dist/Coffee/Coffee.exe dist/Coffee/ffmpeg.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: Coffee-windows-x64, path: dist/Coffee-windows-x64.zip, if-no-files-found: error }
+
+  linux:
+    runs-on: ubuntu-22.04 # an older glibc, so the app runs on more systems
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgtk-3-dev libxkbcommon-dev libwayland-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ runner.os }}-22-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --release --locked
+      - name: Package
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          url="$(gh api repos/BtbN/FFmpeg-Builds/releases/tags/latest -q '.assets[].browser_download_url' | grep -E 'n8\.[0-9]+-latest-linux64-lgpl-8\.[0-9]+\.tar.xz$' | head -1)"
+          curl -fL --retry 3 -o ff.tar.xz "$url"
+          mkdir -p ff dist/Coffee && tar -xf ff.tar.xz -C ff --strip-components=1
+          cp target/release/coffee ff/bin/ffmpeg dist/Coffee/
+          cp ff/LICENSE.txt dist/Coffee/ffmpeg-LICENSE.txt
+          cp LICENSE THIRD-PARTY.md assets/icon.png packaging/linux/install.sh dist/Coffee/
+          tar -C dist -czf dist/Coffee-linux-x64.tar.gz Coffee
+      - name: Smoke test
+        timeout-minutes: 5
+        run: PATH=/usr/bin:/bin packaging/smoke.sh dist/Coffee/coffee dist/Coffee/ffmpeg
+      - uses: actions/upload-artifact@v4
+        with: { name: Coffee-linux-x64, path: dist/Coffee-linux-x64.tar.gz, if-no-files-found: error }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, mac, windows, linux]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, pattern: Coffee-*, merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" out/* --prerelease --title "Coffee $GITHUB_REF_NAME" --notes-file packaging/notes.md
+        env: { GH_TOKEN: '${{ github.token }}' }

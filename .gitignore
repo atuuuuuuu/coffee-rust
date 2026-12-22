@@ -1,0 +1,7 @@
+target/
+dist/
+vendor/
+*.dmg
+.DS_Store
+/target
+/dist
