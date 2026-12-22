@@ -32,13 +32,16 @@ pub fn panel(ui: &mut Ui, e: &mut Edit, on: &mut Option<(usize, Act)>, b: &mut B
         ui.push_id(("layer", i), |ui| ui.horizontal(|ui| {
             let mut show = !l.hide;
             if ui.checkbox(&mut show, "").on_hover_text(tr("Show")).changed() { l.hide = !show; }
-            let w = (ui.available_width() - 92.0).max(40.0);
-            if ui.add_sized([w, 22.0], egui::Button::selectable(sel, l.name.as_str()).truncate()).clicked() { *on = if sel { None } else { Some((i, if matches!(l.kind, LayerKind::Paint { .. }) { Act::Paint } else { Act::Move })) }; }
-            ui.spacing_mut().button_padding.x = 5.0;
-            if ui.button("↑").on_hover_text(tr("Move up")).clicked() { swap = Some((i, i + 1)); }
-            if ui.button("↓").on_hover_text(tr("Move down")).clicked() && i > 0 { swap = Some((i, i - 1)); }
-            if ui.button("+").on_hover_text(tr("Duplicate")).clicked() { copy = Some(i); }
-            if ui.button("×").on_hover_text(tr("Delete")).clicked() { gone = Some(i); }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().button_padding.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
+                if ui.button("×").on_hover_text(tr("Delete")).clicked() { gone = Some(i); }
+                if ui.button("+").on_hover_text(tr("Duplicate")).clicked() { copy = Some(i); }
+                if ui.button("↓").on_hover_text(tr("Move down")).clicked() && i > 0 { swap = Some((i, i - 1)); }
+                if ui.button("↑").on_hover_text(tr("Move up")).clicked() { swap = Some((i, i + 1)); }
+                let w = ui.available_width();
+                if ui.add_sized([w, 22.0], egui::Button::selectable(sel, l.name.as_str()).truncate()).clicked() { *on = if sel { None } else { Some((i, if matches!(l.kind, LayerKind::Paint { .. }) { Act::Paint } else { Act::Move })) }; }
+            });
         }));
     }
     if let Some((a, z)) = swap.filter(|s| s.1 < e.layers.len()) { e.layers.swap(a, z); if let Some(o) = on { if o.0 == a { o.0 = z; } else if o.0 == z { o.0 = a; } } }
